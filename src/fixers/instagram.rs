@@ -155,7 +155,7 @@ async fn first_working_url(client: &reqwest::Client, urls: &[String]) -> Result<
     Err(reasons.join("; "))
 }
 
-fn is_unconditional_fallback(url: &str) -> bool {
+pub(crate) fn is_unconditional_fallback(url: &str) -> bool {
     url.strip_prefix(UNCONDITIONAL_FALLBACK_BASE)
         .is_some_and(|rest| rest.starts_with('/'))
 }
