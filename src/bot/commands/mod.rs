@@ -1,9 +1,11 @@
 mod ask;
+mod config;
 mod fix;
 mod research;
 mod stats;
 
 pub use ask::ask;
+pub use config::config;
 pub use fix::fix;
 pub use research::research;
 pub use stats::stats;

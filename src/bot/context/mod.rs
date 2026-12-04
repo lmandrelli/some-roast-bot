@@ -6,9 +6,13 @@ use poise::serenity_prelude as serenity;
 use crate::error::BotError;
 
 pub mod formatter;
+pub mod repost;
 
 /// Messages fetched before a trigger.
-const CONTEXT_FETCH_LIMIT: usize = 20;
+pub const CONTEXT_FETCH_LIMIT: usize = 20;
+/// A silence longer than this between two messages ends the conversation
+/// the trigger belongs to: older messages are dropped from the transcript.
+pub const CONVERSATION_GAP_SECS: i64 = 6 * 3600;
 /// Messages fetched for a slash command, which has no trigger message.
 pub const SLASH_CONTEXT_LIMIT: u8 = 15;
 pub const VISUAL_LIMIT: usize = 10;
@@ -19,6 +23,22 @@ pub struct AuthorIdentity {
     pub name: String,
     pub is_bot: bool,
     pub is_self: bool,
+}
+
+/// How the transcript names the bot, as author and in mentions. Its Discord
+/// name, "Some(roast)", read like a stranger (or a Rust value) to the model.
+pub const SELF_NAME: &str = "Moi";
+
+impl AuthorIdentity {
+    /// The bot itself.
+    pub fn me(id: serenity::UserId) -> Self {
+        Self {
+            id,
+            name: SELF_NAME.into(),
+            is_bot: true,
+            is_self: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -129,6 +149,12 @@ pub async fn fetch_channel_context(
     }
 
     let reply_target_id = reply_id(trigger);
+    let raw = conversation_window(
+        raw,
+        |m| (m.id, m.timestamp.unix_timestamp()),
+        Some(trigger.id),
+        reply_target_id,
+    );
     build_context(
         ctx,
         channel_id,
@@ -154,7 +180,41 @@ pub async fn fetch_recent_context(
         )
         .await?;
     raw.sort_by_key(|m| (m.timestamp.unix_timestamp(), m.id.get()));
+    let raw = conversation_window(raw, |m| (m.id, m.timestamp.unix_timestamp()), None, None);
     build_context(ctx, channel_id, guild_id, raw, None, None).await
+}
+
+/// The latest conversation of `messages` (oldest first, the trigger last
+/// when there is one): at most [`CONTEXT_FETCH_LIMIT`] messages before the
+/// trigger, cut at the last silence longer than [`CONVERSATION_GAP_SECS`].
+/// The trigger and the message it replies to (`keep`) are always kept, and
+/// their own distance to the rest never cuts anything: a tag after a night
+/// of silence still sees the evening's conversation.
+pub fn conversation_window<T>(
+    messages: Vec<T>,
+    key: impl Fn(&T) -> (serenity::MessageId, i64),
+    trigger: Option<serenity::MessageId>,
+    keep: Option<serenity::MessageId>,
+) -> Vec<T> {
+    let pinned = |id: serenity::MessageId| Some(id) == trigger || Some(id) == keep;
+    let history: Vec<(serenity::MessageId, i64)> = messages
+        .iter()
+        .map(&key)
+        .filter(|(id, _)| !pinned(*id))
+        .collect();
+    let history = &history[history.len().saturating_sub(CONTEXT_FETCH_LIMIT)..];
+    let start = (1..history.len())
+        .rev()
+        .find(|&i| history[i].1 - history[i - 1].1 > CONVERSATION_GAP_SECS)
+        .unwrap_or(0);
+    let kept: HashSet<serenity::MessageId> = history[start..].iter().map(|(id, _)| *id).collect();
+    messages
+        .into_iter()
+        .filter(|m| {
+            let id = key(m).0;
+            pinned(id) || kept.contains(&id)
+        })
+        .collect()
 }
 
 async fn build_context(
@@ -166,7 +226,9 @@ async fn build_context(
     reply_target_id: Option<serenity::MessageId>,
 ) -> Result<ChannelContext, BotError> {
     let self_id = ctx.cache.current_user().id;
-    let mut identities = HashMap::new();
+    // Inserted first so that mentions of the bot read "@Moi" even when it
+    // wrote nothing in the window.
+    let mut identities = HashMap::from([(self_id, AuthorIdentity::me(self_id))]);
     for message in &raw {
         let user = &message.author;
         if identities.contains_key(&user.id) {
@@ -228,6 +290,9 @@ async fn build_context(
             Err(_) => ("unknown".into(), None),
         },
     };
+    let channel_description = crate::bot::stored_channel_description(ctx, channel_id)
+        .await
+        .or(channel_description);
     Ok(ChannelContext {
         guild_name,
         channel_name,
@@ -324,6 +389,7 @@ pub fn transcript_message(
         identities
             .get(&m.author.id)
             .cloned()
+            .or_else(|| (m.author.id == self_id).then(|| AuthorIdentity::me(self_id)))
             .unwrap_or_else(|| AuthorIdentity {
                 id: m.author.id,
                 name: m
@@ -394,7 +460,7 @@ fn quote_message(message: &serenity::Message) -> String {
     let clean = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut parts = vec![clean(&message.content)];
     for snapshot in &message.message_snapshots {
-        parts.push(format!("[forwarded] {}", clean(&snapshot.content)));
+        parts.push(format!("[forwarded content] {}", clean(&snapshot.content)));
     }
     let embeds = message
         .embeds
@@ -409,7 +475,7 @@ fn quote_message(message: &serenity::Message) -> String {
             .collect::<Vec<_>>()
             .join(" — ");
         if !preview.is_empty() {
-            parts.push(format!("[preview: {preview}]"));
+            parts.push(format!("[preview content: {preview}]"));
         }
     }
     let attachments = message.attachments.iter().chain(
@@ -423,7 +489,7 @@ fn quote_message(message: &serenity::Message) -> String {
     }
     parts
         .into_iter()
-        .filter(|p| !p.is_empty() && p != "[forwarded] ")
+        .filter(|p| !p.is_empty() && p != "[forwarded content] ")
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -571,6 +637,83 @@ mod tests {
         assert_eq!(result[0].url, "trigger");
         assert_eq!(result[1].url, "same");
         assert_eq!(result[2].url, "reply");
+    }
+
+    fn window(items: &[(u64, i64)], trigger: Option<u64>, keep: Option<u64>) -> Vec<u64> {
+        let items = items
+            .iter()
+            .map(|&(id, t)| (serenity::MessageId::new(id), t))
+            .collect();
+        conversation_window(
+            items,
+            |m| *m,
+            trigger.map(serenity::MessageId::new),
+            keep.map(serenity::MessageId::new),
+        )
+        .into_iter()
+        .map(|(id, _)| id.get())
+        .collect()
+    }
+
+    const H: i64 = 3600;
+    const D: i64 = 24 * H;
+
+    #[test]
+    fn window_cuts_at_the_last_long_silence() {
+        // Two months of silence, then a conversation: only the latter stays.
+        let items = [
+            (1, 0),
+            (2, 30 * D),
+            (3, 62 * D),
+            (4, 62 * D + H),
+            (5, 62 * D + 2 * H),
+        ];
+        assert_eq!(window(&items, Some(5), None), vec![3, 4, 5]);
+        // A silence of exactly the limit does not cut.
+        let gap = CONVERSATION_GAP_SECS;
+        let items = [(1, 0), (2, gap), (3, gap + 60)];
+        assert_eq!(window(&items, Some(3), None), vec![1, 2, 3]);
+        // Without a trigger (slash command), the latest conversation too.
+        let items = [(1, 0), (2, 7 * H), (3, 8 * H)];
+        assert_eq!(window(&items, None, None), vec![2, 3]);
+    }
+
+    #[test]
+    fn window_keeps_the_trigger_and_its_reply_target() {
+        // The tag comes the morning after: yesterday evening still counts.
+        let items = [(1, 0), (2, 60), (3, 120), (4, 120 + 10 * H)];
+        assert_eq!(window(&items, Some(4), None), vec![1, 2, 3, 4]);
+        // An old replied message stays, without cutting what follows it.
+        let items = [
+            (1, 0),
+            (2, 3 * D),
+            (3, 10 * D),
+            (4, 10 * D + 60),
+            (5, 10 * D + 120),
+        ];
+        assert_eq!(window(&items, Some(5), Some(1)), vec![1, 3, 4, 5]);
+    }
+
+    #[test]
+    fn window_keeps_at_most_the_fetch_limit_before_the_trigger() {
+        let items: Vec<(u64, i64)> = (1..=30).map(|i| (i, i as i64 * 60)).collect();
+        let kept = window(&items, Some(30), Some(2));
+        assert_eq!(kept.len(), CONTEXT_FETCH_LIMIT + 2);
+        assert_eq!(kept[0], 2);
+        assert_eq!(kept[1], 30 - CONTEXT_FETCH_LIMIT as u64);
+    }
+
+    #[test]
+    fn mentions_of_the_bot_read_moi() {
+        let me = serenity::UserId::new(999);
+        let mut bot = serenity::User::default();
+        bot.id = me;
+        bot.name = "Some(roast)".into();
+        let identities = HashMap::from([(me, AuthorIdentity::me(me))]);
+        assert_eq!(
+            expand_mentions("<@999> fable: un poème", &[bot], &identities),
+            "@Moi (<@999>) fable: un poème"
+        );
     }
 
     #[test]

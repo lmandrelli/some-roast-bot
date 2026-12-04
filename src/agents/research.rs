@@ -16,7 +16,7 @@ pub async fn research(
         asker,
         question,
         context,
-        6,
+        crate::agents::llm::RESEARCH_LIMITS,
     )
     .await
 }

@@ -105,6 +105,7 @@ pub fn should_translate(lang: Option<&str>) -> bool {
 /// social-link reposts without making network calls.
 pub fn contains_fixed_link(text: &str) -> bool {
     text.contains("fxtwitter.com")
+        || text.contains("fixupx.com")
         || text.contains("fxbsky.app")
         || instagram::FIX_BASES
             .iter()
@@ -114,13 +115,94 @@ pub fn contains_fixed_link(text: &str) -> bool {
         || text.contains("tnktok.com")
 }
 
+/// The service behind a link this bot posted.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Provider {
+    pub platform: Platform,
+    /// Host of the provider, e.g. `kkinstagram.com`.
+    pub host: String,
+    /// The Instagram last resort, posted without preflight.
+    pub fallback: bool,
+}
+
+/// Which network and provider a converted URL comes from, or `None` for
+/// any other URL.
+pub fn provider_of(url: &str) -> Option<Provider> {
+    let parsed = url::Url::parse(url).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let host = host.strip_prefix("www.").unwrap_or(&host).to_string();
+    let is_instagram = instagram::FIX_BASES
+        .iter()
+        .chain(LEGACY_INSTAGRAM_BASES)
+        .any(|base| {
+            base.trim_start_matches("https://")
+                .trim_start_matches("www.")
+                == host
+        });
+    let platform = match host.as_str() {
+        "fxtwitter.com" | "fixupx.com" => Platform::Twitter,
+        "fxbsky.app" => Platform::Bluesky,
+        "rxddit.com" => Platform::Reddit,
+        "tnktok.com" => Platform::TikTok,
+        _ if is_instagram => Platform::Instagram,
+        _ => return None,
+    };
+    Some(Provider {
+        platform,
+        fallback: instagram::is_unconditional_fallback(url),
+        host,
+    })
+}
+
 /// Instagram providers the bot used to post, so replies to older reposts are
 /// still recognised.
 const LEGACY_INSTAGRAM_BASES: &[&str] = &["https://vxinstagram.com", "https://www.instagram7.com"];
 
 #[cfg(test)]
 mod tests {
-    use super::contains_fixed_link;
+    use super::{Platform, contains_fixed_link, provider_of};
+
+    #[test]
+    fn names_the_provider_of_converted_links() {
+        let p = provider_of("https://kkinstagram.com/reel/ABC").unwrap();
+        assert_eq!(p.platform, Platform::Instagram);
+        assert_eq!(p.host, "kkinstagram.com");
+        assert!(p.fallback);
+        let p = provider_of("https://eeinstagram.com/p/ABC").unwrap();
+        assert!(!p.fallback);
+        assert_eq!(
+            provider_of("https://www.instagram7.com/p/ABC")
+                .unwrap()
+                .host,
+            "instagram7.com"
+        );
+        assert_eq!(
+            provider_of("https://fxtwitter.com/a/status/1/fr")
+                .unwrap()
+                .platform,
+            Platform::Twitter
+        );
+        assert_eq!(
+            provider_of("https://fxbsky.app/profile/a/post/b")
+                .unwrap()
+                .platform,
+            Platform::Bluesky
+        );
+        assert_eq!(
+            provider_of("https://rxddit.com/r/a/comments/b")
+                .unwrap()
+                .platform,
+            Platform::Reddit
+        );
+        assert_eq!(
+            provider_of("https://tnktok.com/@a/video/1")
+                .unwrap()
+                .platform,
+            Platform::TikTok
+        );
+        assert!(provider_of("https://www.instagram.com/p/ABC").is_none());
+        assert!(provider_of("https://klipy.com/gifs/ah").is_none());
+    }
 
     #[test]
     fn recognises_current_and_legacy_instagram_providers() {

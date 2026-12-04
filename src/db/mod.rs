@@ -4,6 +4,17 @@ use async_trait::async_trait;
 
 use crate::error::DbError;
 
+/// What a channel is for, as stored in `channel_descriptions`.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct ChannelDescription {
+    pub channel_id: String,
+    pub description: String,
+    /// RFC 3339.
+    pub updated_at: String,
+    /// Discord user id of the last editor, or `seed` for the defaults.
+    pub updated_by: String,
+}
+
 /// Repository for bot memory / statistics storage.
 #[async_trait]
 pub trait MemoryRepository: Send + Sync {
@@ -46,4 +57,21 @@ pub trait MemoryRepository: Send + Sync {
         roast_type: &str,
         limit: usize,
     ) -> Result<Vec<(String, i64)>, DbError>;
+
+    /// Description of a channel, if one is set.
+    async fn get_channel_description(&self, channel_id: &str) -> Result<Option<String>, DbError>;
+
+    /// Create or replace the description of a channel.
+    async fn set_channel_description(
+        &self,
+        channel_id: &str,
+        description: &str,
+        updated_by: &str,
+    ) -> Result<(), DbError>;
+
+    /// Remove the description of a channel. True when there was one.
+    async fn delete_channel_description(&self, channel_id: &str) -> Result<bool, DbError>;
+
+    /// Every channel description, by channel id.
+    async fn list_channel_descriptions(&self) -> Result<Vec<ChannelDescription>, DbError>;
 }

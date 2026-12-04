@@ -6,7 +6,7 @@ use sqlx::AnyPool;
 use sqlx::any::AnyPoolOptions;
 use sqlx::migrate::Migrator;
 
-use crate::db::MemoryRepository;
+use crate::db::{ChannelDescription, MemoryRepository};
 use crate::error::DbError;
 
 static SQLITE_MIGRATOR: Migrator = sqlx::migrate!("./migrations/sqlite");
@@ -172,6 +172,58 @@ impl MemoryRepository for SqlMemoryRepository {
         .fetch_all(&self.pool)
         .await?)
     }
+
+    async fn get_channel_description(&self, channel_id: &str) -> Result<Option<String>, DbError> {
+        Ok(
+            sqlx::query_scalar(
+                "SELECT description FROM channel_descriptions WHERE channel_id = $1",
+            )
+            .bind(channel_id)
+            .fetch_optional(&self.pool)
+            .await?,
+        )
+    }
+
+    async fn set_channel_description(
+        &self,
+        channel_id: &str,
+        description: &str,
+        updated_by: &str,
+    ) -> Result<(), DbError> {
+        sqlx::query(
+            "INSERT INTO channel_descriptions (channel_id, description, updated_at, updated_by)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (channel_id) DO UPDATE SET
+                 description = excluded.description,
+                 updated_at = excluded.updated_at,
+                 updated_by = excluded.updated_by",
+        )
+        .bind(channel_id)
+        .bind(description)
+        .bind(Utc::now().to_rfc3339())
+        .bind(updated_by)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn delete_channel_description(&self, channel_id: &str) -> Result<bool, DbError> {
+        let result = sqlx::query("DELETE FROM channel_descriptions WHERE channel_id = $1")
+            .bind(channel_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    async fn list_channel_descriptions(&self) -> Result<Vec<ChannelDescription>, DbError> {
+        Ok(sqlx::query_as(
+            "SELECT channel_id, description, updated_at, updated_by
+             FROM channel_descriptions
+             ORDER BY channel_id",
+        )
+        .fetch_all(&self.pool)
+        .await?)
+    }
 }
 
 #[cfg(test)]
@@ -235,6 +287,132 @@ mod tests {
         assert_eq!(
             repository.get_stats().await.unwrap(),
             (microsoft + 1, quoi_feur + 2)
+        );
+
+        let channel = unique("channel");
+        assert_eq!(
+            repository.get_channel_description(&channel).await.unwrap(),
+            None
+        );
+        repository
+            .set_channel_description(&channel, "memes", "alice")
+            .await
+            .unwrap();
+        repository
+            .set_channel_description(&channel, "memes sur l'IA", "bob")
+            .await
+            .unwrap();
+        assert_eq!(
+            repository.get_channel_description(&channel).await.unwrap(),
+            Some("memes sur l'IA".to_string())
+        );
+        let listed = repository.list_channel_descriptions().await.unwrap();
+        let row = listed.iter().find(|r| r.channel_id == channel).unwrap();
+        assert_eq!(row.description, "memes sur l'IA");
+        assert_eq!(row.updated_by, "bob");
+        assert!(chrono::DateTime::parse_from_rfc3339(&row.updated_at).is_ok());
+        assert!(
+            repository
+                .delete_channel_description(&channel)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !repository
+                .delete_channel_description(&channel)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            repository.get_channel_description(&channel).await.unwrap(),
+            None
+        );
+    }
+
+    const GENERAL: &str = "1405856652166565939";
+    const MODERATOR_ONLY: &str = "1451620015991427117";
+
+    #[tokio::test]
+    async fn sqlite_seeds_channel_descriptions() {
+        let path = temp_sqlite_path();
+        let repository = SqlMemoryRepository::connect(None, &path).await.unwrap();
+        let listed = repository.list_channel_descriptions().await.unwrap();
+        assert_eq!(listed.len(), 18);
+        assert!(listed.iter().all(|r| r.updated_by == "seed"));
+        assert!(
+            repository
+                .get_channel_description(GENERAL)
+                .await
+                .unwrap()
+                .unwrap()
+                .contains("tout et n'importe quoi")
+        );
+        assert_eq!(
+            repository
+                .get_channel_description(MODERATOR_ONLY)
+                .await
+                .unwrap(),
+            None
+        );
+    }
+
+    /// The seed runs once: edits and deletions survive a restart.
+    #[tokio::test]
+    async fn sqlite_seed_keeps_edits_across_restarts() {
+        let path = temp_sqlite_path();
+        let repository = SqlMemoryRepository::connect(None, &path).await.unwrap();
+        repository
+            .set_channel_description(GENERAL, "edited", "42")
+            .await
+            .unwrap();
+        assert!(
+            repository
+                .delete_channel_description("1405856652166565940")
+                .await
+                .unwrap()
+        );
+        repository.pool.close().await;
+
+        let repository = SqlMemoryRepository::connect(None, &path).await.unwrap();
+        assert_eq!(
+            repository.get_channel_description(GENERAL).await.unwrap(),
+            Some("edited".to_string())
+        );
+        assert_eq!(
+            repository
+                .get_channel_description("1405856652166565940")
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            repository.list_channel_descriptions().await.unwrap().len(),
+            17
+        );
+    }
+
+    /// The seed statement itself does not overwrite an existing row.
+    #[tokio::test]
+    async fn sqlite_seed_statement_is_idempotent() {
+        let path = temp_sqlite_path();
+        let repository = SqlMemoryRepository::connect(None, &path).await.unwrap();
+        repository
+            .set_channel_description(GENERAL, "edited", "42")
+            .await
+            .unwrap();
+        sqlx::raw_sql(include_str!(
+            "../../migrations/sqlite/0003_channel_descriptions.sql"
+        ))
+        .execute(&repository.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            repository.get_channel_description(GENERAL).await.unwrap(),
+            Some("edited".to_string())
+        );
+        assert_eq!(
+            repository.list_channel_descriptions().await.unwrap().len(),
+            18
         );
     }
 
