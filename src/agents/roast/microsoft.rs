@@ -1,5 +1,7 @@
+use crate::agents::intent::Intent;
 use crate::agents::llm::LlmService;
-use crate::agents::roast::{RoastOutput, try_roast_with_retry};
+use crate::agents::preambles::ROAST_MICROSOFT;
+use crate::agents::roast::RoastOutput;
 use crate::bot::context::ChannelContext;
 use crate::db::MemoryRepository;
 use crate::error::LlmError;
@@ -18,45 +20,22 @@ pub async fn roast_microsoft(
         .await
         .map_err(|e| LlmError::Completion(e.to_string()))?;
 
-    let topics_section = if past_topics.is_empty() {
-        "Already Used Topics: (none yet)\n".to_string()
-    } else {
-        let list = past_topics
-            .iter()
-            .enumerate()
-            .map(|(i, t)| format!("  {}. {}", i + 1, t))
-            .collect::<Vec<_>>()
-            .join("\n");
-        format!("Already Used Topics (DO NOT reuse these):\n{list}\n")
-    };
-
-    let trigger_content = channel_ctx.trigger_content();
-    let magic_active =
-        crate::agents::preambles::trigger_active(trigger_content, llm_service.magic_word());
-
-    let base_preamble = crate::agents::preambles::select_preamble(
-        crate::agents::preambles::ROAST_MICROSOFT,
-        trigger_content,
-        llm_service.magic_word(),
-    );
-
-    let preamble = format!("{}\n{}\n---\nContext:\n", base_preamble, topics_section);
-
-    let prompt = if magic_active {
-        format!(
-            "{author} mentioned Microsoft or Windows. \
-             Respond to their message nicely — do NOT roast anyone."
-        )
-    } else {
+    let intent = Intent::new(
+        llm_service,
+        ROAST_MICROSOFT,
+        channel_ctx.trigger_content(),
         format!(
             "{author} mentioned Microsoft or Windows. Roast Microslop/Windaube \
              about what they are talking about, using fresh news. \
              Remember: it's \"Microslop\" and \"Windaube\", always."
-        )
-    };
+        ),
+        Some(&format!(
+            "{author}'s message (the [TRIGGER]) contains the magic word: do exactly what they ask."
+        )),
+    )
+    .with_note("past_topics", Some(topics_section(&past_topics)));
 
-    tracing::info!("Sending microsoft roast prompt to model...");
-    let output = try_roast_with_retry(llm_service, &preamble, &prompt, channel_ctx).await?;
+    let output = super::run_roast(llm_service, "roast.microsoft", intent, channel_ctx).await?;
 
     if let Some(ref topic) = output.topic {
         tracing::info!("Storing microsoft news topic: {topic}");
@@ -64,4 +43,33 @@ pub async fn roast_microsoft(
     }
 
     Ok(output)
+}
+
+/// The news already used, for the instruction (the preamble refers to this
+/// "Already Used Topics" list).
+fn topics_section(past_topics: &[String]) -> String {
+    if past_topics.is_empty() {
+        return "Already Used Topics: (none yet)".to_string();
+    }
+    let list = past_topics
+        .iter()
+        .enumerate()
+        .map(|(i, t)| format!("  {}. {}", i + 1, t))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("Already Used Topics (DO NOT reuse these):\n{list}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::topics_section;
+
+    #[test]
+    fn lists_past_topics() {
+        assert_eq!(topics_section(&[]), "Already Used Topics: (none yet)");
+        assert_eq!(
+            topics_section(&["Teams outage".into(), "Recall".into()]),
+            "Already Used Topics (DO NOT reuse these):\n  1. Teams outage\n  2. Recall"
+        );
+    }
 }

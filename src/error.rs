@@ -57,6 +57,10 @@ pub enum LlmError {
 
     #[error("Parse failed: {0}")]
     Parse(String),
+
+    /// The whole request took longer than its budget.
+    #[error("Request timed out after {0} s")]
+    Timeout(u64),
 }
 
 // ---------------------------------------------------------------------------
@@ -244,11 +248,16 @@ fn contains_http_status(s: &str, code: u16) -> bool {
 /// GIF shown when no embed provider could fix a social link.
 const LINK_FIX_GIF: &str = "https://klipy.com/gifs/dead-server-loki";
 
+/// Start of the notice posted after a link only the last-resort provider
+/// could fix; the transcript recognises the bot's notices by it.
+pub const LINK_FALLBACK_NOTICE: &str = "Tous les fournisseurs d'embed Instagram sont à terre.";
+/// Start of the error reply when no provider could fix a link.
+pub const LINK_FIX_FAILED_NOTICE: &str = "Impossible de réparer l'embed";
+
 /// Message posted next to a link that only the last-resort provider could fix.
 pub fn link_fallback_response() -> String {
     format!(
-        "Tous les fournisseurs d'embed Instagram sont à terre. Comme au Moyen Âge, je vous mets le lien kkinstagram : s'il n'affiche rien, faudra cliquer.\n{}",
-        LINK_FIX_GIF
+        "{LINK_FALLBACK_NOTICE} Comme au Moyen Âge, je vous mets le lien kkinstagram : s'il n'affiche rien, faudra cliquer.\n{LINK_FIX_GIF}"
     )
 }
 
@@ -260,8 +269,7 @@ pub fn bot_error_response(error: &BotError) -> String {
     match error {
         BotError::Llm(_) => discord_error_response(error),
         BotError::LinkFix(_) => format!(
-            "Impossible de réparer l'embed : tous les fournisseurs sont à terre. Le lien d'origine reste là, faudra cliquer comme au Moyen Âge.\n{}",
-            LINK_FIX_GIF
+            "{LINK_FIX_FAILED_NOTICE} : tous les fournisseurs sont à terre. Le lien d'origine reste là, faudra cliquer comme au Moyen Âge.\n{LINK_FIX_GIF}"
         ),
         _ => {
             let other = LlmErrorType::Other;
@@ -374,6 +382,14 @@ mod tests {
     fn context_length_is_out_of_tokens() {
         let e = make_err("context_length_exceeded: maximum context length is 8192 tokens");
         assert!(matches!(classify_llm_error(&e), LlmErrorType::OutOfTokens));
+    }
+
+    #[test]
+    fn request_timeout_is_capacity() {
+        assert!(matches!(
+            classify_llm_error(&LlmError::Timeout(90)),
+            LlmErrorType::ServerOutOfCapacity
+        ));
     }
 
     #[test]

@@ -19,7 +19,7 @@ use db::sql::SqlMemoryRepository;
 #[tokio::main]
 async fn main() -> Result<(), BotError> {
     dotenv().ok();
-    tracing_subscriber::fmt::init();
+    init_logs();
     tracing::info!("Starting some-roast-bot v{}", env!("CARGO_PKG_VERSION"));
 
     let config = Arc::new(Config::from_env()?);
@@ -44,6 +44,7 @@ async fn main() -> Result<(), BotError> {
         .options(poise::FrameworkOptions {
             commands: vec![
                 bot::commands::ask(),
+                bot::commands::config(),
                 bot::commands::fix(),
                 bot::commands::research(),
                 bot::commands::stats(),
@@ -67,6 +68,11 @@ async fn main() -> Result<(), BotError> {
                 poise::builtins::register_globally(ctx, &framework.options().commands).await?;
                 tracing::info!("Commands registered successfully");
 
+                ctx.data
+                    .write()
+                    .await
+                    .insert::<bot::MemoryKey>(memory.clone());
+
                 ctx.set_activity(Some(serenity::ActivityData::custom(
                     config.status_message.clone(),
                 )));
@@ -75,6 +81,7 @@ async fn main() -> Result<(), BotError> {
                     memory,
                     llm_service,
                     pipeline,
+                    config_channel: serenity::ChannelId::new(config::config_channel_id()),
                 })
             })
         })
@@ -91,3 +98,16 @@ async fn main() -> Result<(), BotError> {
 
 // Re-export BotError at crate root for convenience
 pub use error::BotError;
+
+/// Default log filter when RUST_LOG is unset: the bot at info (one roast
+/// reads as a story: request, intent, turns, tool calls, output), rig and
+/// rmcp only from warn (they dump whole tool results and server info).
+/// `RUST_LOG=info,some_roast_bot=debug` adds the system prompt and the full
+/// user message; `some_roast_bot=trace` every request message and tool result.
+pub const DEFAULT_LOG_FILTER: &str = "info,rig=warn,rmcp=warn";
+
+fn init_logs() {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(DEFAULT_LOG_FILTER));
+    tracing_subscriber::fmt().with_env_filter(filter).init();
+}
