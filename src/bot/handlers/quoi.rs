@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 
-use crate::bot::handler::{HandlerContext, MessageHandler};
+use crate::bot::handler::{HandlerContext, HandlerReply, MessageHandler};
 use crate::error::BotError;
 
 fn normalize_lookalikes(input: &str) -> String {
@@ -46,11 +46,11 @@ impl MessageHandler for QuoiHandler {
         contains_quoi(&ctx.message.content)
     }
 
-    async fn handle(&self, ctx: &HandlerContext<'_>) -> Result<Option<String>, BotError> {
+    async fn handle(&self, ctx: &HandlerContext<'_>) -> Result<Option<HandlerReply>, BotError> {
         ctx.memory
             .record_roast(&ctx.message.author.id.to_string(), None, "quoi")
             .await?;
         ctx.memory.increment_quoi_feur_count().await?;
-        Ok(Some("-feur".to_string()))
+        Ok(Some(HandlerReply::plain("-feur")))
     }
 }

@@ -17,10 +17,13 @@ pub struct RoastOutput {
     /// Microsoft roast: the news used, remembered to avoid repeats.
     #[serde(default)]
     pub topic: Option<String>,
-    /// Any other field (analysis such as "target" or "angle"): logged,
-    /// never sent.
+    /// Any other field (analysis such as "target", "drafts" or "angle"):
+    /// logged, never sent.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+    /// Humour register drawn for this roast (populated by the harness, never parsed from JSON).
+    #[serde(skip)]
+    pub register: Option<String>,
 }
 
 /// Reads the roast JSON, tolerating code fences, prose around the object,
@@ -58,6 +61,7 @@ pub fn plain_text_response(raw: &str) -> Option<RoastOutput> {
             response: text.to_string(),
             topic: None,
             extra: Map::new(),
+            register: None,
         }
     })
 }
@@ -134,6 +138,7 @@ fn clean(output: RoastOutput) -> Result<RoastOutput, LlmError> {
             .map(|x| x.trim().to_string())
             .filter(|x| !x.is_empty()),
         extra: output.extra,
+        register: None,
     })
 }
 
@@ -153,6 +158,7 @@ mod tests {
                 response: "salut".into(),
                 topic: Some("news".into()),
                 extra: Map::new(),
+                register: None,
             }
         );
     }

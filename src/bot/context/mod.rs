@@ -6,6 +6,7 @@ use poise::serenity_prelude as serenity;
 use crate::error::BotError;
 
 pub mod formatter;
+pub mod history;
 pub mod repost;
 
 /// Messages fetched before a trigger.
@@ -103,6 +104,9 @@ pub struct ChannelContext {
     pub channel_name: String,
     pub channel_description: Option<String>,
     pub messages: Vec<TranscriptMessage>,
+    /// Relevant older channel messages matching keywords from the trigger that
+    /// were outside the 6-hour conversation window (background/lore only).
+    pub older_matches: Vec<history::HistoricalMatch>,
 }
 
 impl ChannelContext {
@@ -149,13 +153,21 @@ pub async fn fetch_channel_context(
     }
 
     let reply_target_id = reply_id(trigger);
+    let oldest_fetched_id = raw.first().map(|m| m.id);
+    let all_raw = raw.clone();
     let raw = conversation_window(
         raw,
         |m| (m.id, m.timestamp.unix_timestamp()),
         Some(trigger.id),
         reply_target_id,
     );
-    build_context(
+    let kept_ids: HashSet<serenity::MessageId> = raw.iter().map(|m| m.id).collect();
+    let dropped_raw: Vec<serenity::Message> = all_raw
+        .into_iter()
+        .filter(|m| !kept_ids.contains(&m.id))
+        .collect();
+
+    let mut context = build_context(
         ctx,
         channel_id,
         trigger.guild_id,
@@ -163,7 +175,33 @@ pub async fn fetch_channel_context(
         Some(trigger.id),
         reply_target_id,
     )
-    .await
+    .await?;
+
+    if let Some(trigger_text) = context.trigger_content() {
+        let keywords = history::extract_missing_keywords(trigger_text, &context.messages);
+        if !keywords.is_empty() {
+            let self_id = ctx.cache.current_user().id;
+            let older = history::find_older_matches(
+                ctx,
+                channel_id,
+                self_id,
+                &keywords,
+                &dropped_raw,
+                oldest_fetched_id,
+            )
+            .await;
+            if !older.is_empty() {
+                tracing::info!(
+                    keywords = ?keywords,
+                    matches = older.len(),
+                    "found older channel context for trigger keywords"
+                );
+                context.older_matches = older;
+            }
+        }
+    }
+
+    Ok(context)
 }
 
 /// The last `limit` messages of a channel, for a slash command.
@@ -298,6 +336,7 @@ async fn build_context(
         channel_name,
         channel_description,
         messages,
+        older_matches: Vec::new(),
     })
 }
 
@@ -749,6 +788,7 @@ mod tests {
             channel_name: "c".into(),
             channel_description: None,
             messages: vec![owner],
+            older_matches: vec![],
         };
         let formatted = formatter::format_messages(&context).remove(0);
         assert!(formatted.contains("[attachment: cat.png (image/png)]"));

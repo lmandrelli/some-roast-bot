@@ -1,14 +1,20 @@
 mod ask;
 mod config;
 mod fix;
+mod lore;
+mod prompt;
 mod research;
 mod stats;
 
 pub use ask::ask;
 pub use config::config;
 pub use fix::fix;
+pub use lore::lore;
+pub use prompt::prompt;
 pub use research::research;
 pub use stats::stats;
+
+use poise::serenity_prelude as serenity;
 
 use crate::bot::context::{self, AuthorIdentity, ChannelContext};
 use crate::bot::{Context, Error, utils};
@@ -46,6 +52,7 @@ async fn question_context(ctx: Context<'_>) -> (AuthorIdentity, ChannelContext) 
                 channel_name: "unknown".into(),
                 channel_description: None,
                 messages: vec![],
+                older_matches: vec![],
             }
         }
     };
@@ -53,17 +60,22 @@ async fn question_context(ctx: Context<'_>) -> (AuthorIdentity, ChannelContext) 
 }
 
 /// Send a model answer: mentions filtered like roasts, split at the
-/// Discord length limit.
-async fn send_answer(ctx: Context<'_>, text: &str) -> Result<(), Error> {
+/// Discord length limit. Returns the last sent Discord message when available.
+async fn send_answer(ctx: Context<'_>, text: &str) -> Result<Option<serenity::Message>, Error> {
     let bot_id = ctx.serenity_context().cache.current_user().id;
     let safe = utils::sanitize_mentions(ctx.serenity_context(), ctx.guild_id(), bot_id, text).await;
+    let mut last_message = None;
     for chunk in utils::split_message(&safe.text) {
-        ctx.send(
-            poise::CreateReply::default()
-                .content(chunk)
-                .allowed_mentions(utils::allowed_mentions(&safe.allowed_users)),
-        )
-        .await?;
+        let handle = ctx
+            .send(
+                poise::CreateReply::default()
+                    .content(chunk)
+                    .allowed_mentions(utils::allowed_mentions(&safe.allowed_users)),
+            )
+            .await?;
+        if let Ok(msg) = handle.into_message().await {
+            last_message = Some(msg);
+        }
     }
-    Ok(())
+    Ok(last_message)
 }

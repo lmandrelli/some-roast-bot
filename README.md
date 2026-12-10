@@ -30,6 +30,16 @@ A sarcastic Discord bot that roasts users while answering their questions. It ta
   - `/config set <channel> <description>` — set it (one line, 300 characters max)
   - `/config clear <channel>` — remove it: the Discord topic is used again
   - `/config list` — every description
+- **`/prompt`** — Inspect and evolve the bot's learned humour playbook (`CONFIG_CHANNEL_ID` only, ephemeral).
+  - `/prompt show` — active learned notes + register bandit weights and scores
+  - `/prompt evolve` — run the Coach agent now on recent 👍/👎/😂 feedback
+  - `/prompt history` — list previous learned versions
+  - `/prompt rollback <version>` — restore an older version (`0` disables learned notes)
+  - `/prompt set <notes>` — manually set custom humour notes
+- **`/lore`** — Server running gags and member notes injected into roasts.
+  - `/lore list` — list stored lore (ephemeral, any channel)
+  - `/lore set <topic> <note>` — add or update a running gag (`CONFIG_CHANNEL_ID` only)
+  - `/lore remove <topic>` — remove a lore entry (`CONFIG_CHANNEL_ID` only)
 
 ### Passive Triggers (no mention required)
 
@@ -86,6 +96,8 @@ cp .env.example .env
 | `OPENAI_API_KEY`  | API key of the OpenAI-compatible endpoint                        | *(required)*                       |
 | `OPENAI_BASE_URL` | Base URL of the OpenAI-compatible endpoint                       | `https://openrouter.ai/api/v1`     |
 | `MODEL_NAME`      | Model (or OpenRouter `@preset/<slug>`) used by every agent. Must accept images: they are sent with the transcript. Recommended: `z-ai/glm-5.3-flash` | *(required)*                       |
+| `COACH_MODEL_NAME` | Optional separate model used by the feedback Coach agent (`/prompt evolve` and auto-evolution) | *(defaults to `MODEL_NAME`)* |
+| `COACH_AUTO_THRESHOLD` | Newly rated roasts required before automatic coach prompt evolution (`0` disables auto-evolution) | `5` |
 | `MODEL_PROVIDERS` | OpenRouter only: comma-separated provider endpoints allowed for `MODEL_NAME`, tried in order with no fallback to others. Recommended: `z-ai/fp8,fireworks` | *(unset: OpenRouter picks)* |
 | `REASONING_EFFORT` | OpenRouter `reasoning.effort` (`low`, `medium`, `high`…). `default` leaves the model's own reasoning: deeper, but GLM 5.3 Flash can take minutes | `high` |
 | `STATUS_MESSAGE`  | Discord custom status                                             | `don't try to talk about Microslop` |
@@ -189,7 +201,9 @@ src/
 - **Link conversions in the transcript** — The bot's own `<@id> posted :` header and converted URL are labelled as an automatic conversion of a <network> link shared by that member via the provider (fxtwitter.com, fxbsky.app, the Instagram providers with kkinstagram.com as unchecked last resort, rxddit.com, tnktok.com). The post's text is printed as `CONTENT OF THE … POST shared by X, not their own words`. A converted link without embed, the kkinstagram fallback notice and the "no provider" error are marked as failures of the provider, not of the member.
 - **Replies to conversions** — A reply to the bot's converted link pings the bot automatically; that ping is ignored. A reply whose text tags the bot (`<@id>`) is handled, and the reply hint points at the shared post and the member who shared it.
 - **Transcript** — A participants line lists each author once with their message count, so the model keeps who said what apart. Messages are numbered with their age counted from the trigger ("12 min ago"); replies point to the number they answer with a short quote (the trigger and bare replies quote it in full), and the bot's own messages are marked so it does not repeat a joke. A trigger that replies to the bot is presented as a reaction to answer, not a target. The channel name hints at what the channel is for, and the header gives its purpose: the description set with `/config`, or else the Discord topic. The current date is given for news and fact checks.
-- **Roast output** — The channel roast returns `{"target","response"}`: the model names who it roasts and for what, with message numbers, before writing. Only `response` is posted.
+- **Roast output** — The channel roast returns `{"target","drafts","response"}`: the model names who it roasts and the verified facts, drafts 3 distinct punchlines, and picks/polishes the sharpest one. Only `response` is posted.
+- **Feedback loop ("manual prompt RL")** — Every LLM roast gets automatic `👍` and `👎` reactions and is saved with its transcript, trigger, register, and target analysis in `roast_history`. Member reactions (`👍`/`👎` plus spontaneous `😂`/`🤣`/`💀`/`🔥`/`😭`/`😬`/`🤡`/`🤮`) are tracked in `roast_feedback`, and immediate chat replies/follow-ups within 5 minutes are captured in `followup_context`. Top/worst roasts are injected as dynamic few-shots, register selection uses a softmax bandit weighted by past feedback, and the Coach agent periodically (or via `/prompt evolve`) updates a compact, versioned humour playbook in `prompt_lessons`.
+- **Older channel history lookup & server lore** — When a trigger mentions keywords absent from the 6-hour conversation window, the bot searches dropped messages and up to 100 older messages in the channel to recover running-gag context (`OLDER CHANNEL CONTEXT`), complemented by persistent `/lore` entries.
 - **Channel descriptions** — Table `channel_descriptions` (`channel_id` TEXT primary key, `description`, `updated_at` RFC 3339, `updated_by`: Discord user id or `seed`). Migration `0003_channel_descriptions` seeds the descriptions of the "MEMES de TN (v2)" channels with `ON CONFLICT DO NOTHING`; as a migration it runs once, so descriptions changed or cleared with `/config` stay that way after a restart. The channel context reads them through the repository stored in the serenity `TypeMap` (`bot::MemoryKey`).
 - **Link previews** — Discord often delivers the trigger before its embed. For the trigger and the message it replies to, the bot reads the title and description of up to 3 links itself (5 s, 512 KB). Every hop, redirects included, is resolved first and refused if any address is private, loopback, link-local or CGNAT; the connection is pinned to the checked address. The model can still open other pages with Exa.
 - **Evaluation** — `cargo test eval -- --ignored --nocapture` replays made-up conversations against the configured model (`EVAL_CASE` picks cases); `cargo test replay -- --ignored --nocapture` rebuilds the transcript of a real conversation exported from the Discord API and prints it with two roasts, without posting. Compare on both before changing a prompt.

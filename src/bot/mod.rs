@@ -6,6 +6,7 @@ pub mod pipeline;
 pub mod utils;
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use crate::agents::llm::LlmService;
 use crate::bot::pipeline::HandlerPipeline;
@@ -16,8 +17,12 @@ pub struct Data {
     pub memory: Arc<dyn MemoryRepository>,
     pub llm_service: Arc<LlmService>,
     pub pipeline: HandlerPipeline,
-    /// The only channel where /config is accepted.
+    /// The only channel where /config and /prompt edits are accepted.
     pub config_channel: poise::serenity_prelude::ChannelId,
+    /// Newly rated roasts needed to trigger automatic coach evolution (`0` = disabled).
+    pub coach_auto_threshold: usize,
+    /// Prevents concurrent automatic coach evolutions.
+    pub coach_running: Arc<AtomicBool>,
 }
 
 /// Key of the memory repository in the serenity `TypeMap`, so the channel

@@ -1,3 +1,4 @@
+use crate::agents::feedback::RoastGuidance;
 use crate::agents::intent::Intent;
 use crate::agents::llm::LlmService;
 use crate::agents::preambles::ROAST_MICROSOFT;
@@ -14,6 +15,7 @@ pub async fn roast_microsoft(
     memory: &dyn MemoryRepository,
     author: &str,
     channel_ctx: &ChannelContext,
+    guidance: &RoastGuidance,
 ) -> Result<RoastOutput, LlmError> {
     let past_topics = memory
         .recent_topics(10)
@@ -33,7 +35,8 @@ pub async fn roast_microsoft(
             "{author}'s message (the [TRIGGER]) contains the magic word: do exactly what they ask."
         )),
     )
-    .with_note("past_topics", Some(topics_section(&past_topics)));
+    .with_note("past_topics", Some(topics_section(&past_topics)))
+    .with_note("feedback", guidance.format_note());
 
     let output = super::run_roast(llm_service, "roast.microsoft", intent, channel_ctx).await?;
 

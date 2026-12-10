@@ -28,6 +28,7 @@ pub type RoastAgent = rig::agent::Agent<rig::providers::openai::CompletionModel>
 
 pub struct LlmService {
     model_name: String,
+    coach_model_name: Option<String>,
     model_providers: Vec<String>,
     reasoning_effort: Option<String>,
     magic_word: String,
@@ -37,16 +38,49 @@ impl LlmService {
     pub fn new(config: &Config) -> Self {
         Self {
             model_name: config.model_name.clone(),
+            coach_model_name: config.coach_model_name.clone(),
             model_providers: config.model_providers.clone(),
             reasoning_effort: config.reasoning_effort.clone(),
             magic_word: config.magic_word.clone(),
         }
     }
 
+    /// Primary model identifier used for roasts and commands.
+    pub fn model_name(&self) -> &str {
+        &self.model_name
+    }
+
+    /// Model identifier used by the Coach agent (`COACH_MODEL_NAME` or fallback to `MODEL_NAME`).
+    pub fn coach_model_name(&self) -> &str {
+        self.coach_model_name.as_deref().unwrap_or(&self.model_name)
+    }
+
     /// Magic word (already lowercased) that activates the easter-egg
     /// override in every agent.
     pub fn magic_word(&self) -> &str {
         &self.magic_word
+    }
+
+    /// Build a tool-less agent (no MCP connection), used by the Coach agent.
+    pub fn build_plain_agent(&self, model_name: &str, preamble: &str) -> RoastAgent {
+        tracing::info!(
+            model = %model_name,
+            reasoning = ?self.reasoning_effort,
+            "building plain agent (no MCP)"
+        );
+        let openai_client = CompletionsClient::from_env();
+        let model = openai_client.completion_model(model_name);
+        let mut builder = rig::agent::AgentBuilder::new(model).preamble(preamble);
+        // Only apply MODEL_PROVIDERS when using the primary model.
+        let providers = if model_name == self.model_name {
+            self.model_providers.as_slice()
+        } else {
+            &[]
+        };
+        if let Some(params) = request_params(providers, self.reasoning_effort.as_deref()) {
+            builder = builder.additional_params(params);
+        }
+        builder.build()
     }
 
     /// Build an agent with Exa MCP web-search tools.

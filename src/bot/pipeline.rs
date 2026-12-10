@@ -1,4 +1,4 @@
-use crate::bot::handler::MessageHandler;
+use crate::bot::handler::{HandlerReply, MessageHandler};
 use crate::error::BotError;
 
 /// A pipeline of [`MessageHandler`]s that runs them in priority order
@@ -38,7 +38,7 @@ impl HandlerPipeline {
     pub async fn run(
         &self,
         ctx: &crate::bot::handler::HandlerContext<'_>,
-    ) -> Result<Option<String>, BotError> {
+    ) -> Result<Option<HandlerReply>, BotError> {
         let mut handlers: Vec<_> = self.handlers.iter().collect();
         handlers.sort_by_key(|h| h.priority());
 

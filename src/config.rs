@@ -3,12 +3,19 @@ use std::path::PathBuf;
 /// The #moderator-only channel of "MEMES de TN (v2)", where /config works.
 pub const DEFAULT_CONFIG_CHANNEL_ID: u64 = 1451620015991427117;
 
+/// Default number of newly rated roasts before the coach evolves the prompt automatically.
+pub const DEFAULT_COACH_AUTO_THRESHOLD: usize = 5;
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub discord_token: String,
     pub openai_api_key: String,
     pub openai_base_url: String,
     pub model_name: String,
+    /// Optional separate model for the feedback Coach agent (defaults to `model_name`).
+    pub coach_model_name: Option<String>,
+    /// Number of newly rated roasts before automatic prompt evolution (`0` disables auto-evolve).
+    pub coach_auto_threshold: usize,
     /// OpenRouter provider endpoints allowed for `model_name`, tried in order
     /// with no fallback to others. Empty: OpenRouter picks.
     pub model_providers: Vec<String>,
@@ -42,6 +49,16 @@ impl Config {
             .filter(|name| !name.is_empty())
             .ok_or_else(|| ConfigError::MissingVar("MODEL_NAME".into()))?;
 
+        let coach_model_name = std::env::var("COACH_MODEL_NAME")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        let coach_auto_threshold = std::env::var("COACH_AUTO_THRESHOLD")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(DEFAULT_COACH_AUTO_THRESHOLD);
+
         let model_providers =
             parse_providers(&std::env::var("MODEL_PROVIDERS").unwrap_or_default());
 
@@ -69,6 +86,8 @@ impl Config {
             openai_api_key,
             openai_base_url,
             model_name,
+            coach_model_name,
+            coach_auto_threshold,
             model_providers,
             reasoning_effort,
             status_message,

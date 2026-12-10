@@ -1,7 +1,8 @@
 use async_trait::async_trait;
 
+use crate::agents::feedback::RoastGuidance;
 use crate::bot::context;
-use crate::bot::handler::{HandlerContext, MessageHandler};
+use crate::bot::handler::{HandlerContext, HandlerReply, MessageHandler};
 use crate::error::BotError;
 
 /// Handler for channel roasts (bot tagged alone).
@@ -34,20 +35,29 @@ impl MessageHandler for ChannelHandler {
         true
     }
 
-    async fn handle(&self, ctx: &HandlerContext<'_>) -> Result<Option<String>, BotError> {
+    async fn handle(&self, ctx: &HandlerContext<'_>) -> Result<Option<HandlerReply>, BotError> {
         let msg = ctx.message;
         tracing::info!("Channel roast triggered by {}", msg.author.name);
 
         let triggerer_id = msg.author.id.to_string();
         let channel_ctx =
             context::fetch_channel_context(ctx.serenity_ctx, msg.channel_id, msg).await?;
+        let guidance = RoastGuidance::load(ctx.memory.as_ref()).await;
 
-        let output = crate::agents::roast_channel(&ctx.llm_service, &channel_ctx).await?;
+        let output =
+            crate::agents::roast_channel(&ctx.llm_service, &channel_ctx, &guidance).await?;
 
         ctx.memory
             .record_roast(&triggerer_id, None, "general")
             .await?;
 
-        Ok(Some(output.response))
+        let meta = super::build_feedback_meta(
+            "channel",
+            &ctx.llm_service,
+            &channel_ctx,
+            &guidance,
+            &output,
+        );
+        Ok(Some(HandlerReply::tracked(output.response, meta)))
     }
 }

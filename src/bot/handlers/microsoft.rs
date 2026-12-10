@@ -1,7 +1,8 @@
 use async_trait::async_trait;
 
+use crate::agents::feedback::RoastGuidance;
 use crate::bot::context;
-use crate::bot::handler::{HandlerContext, MessageHandler};
+use crate::bot::handler::{HandlerContext, HandlerReply, MessageHandler};
 use crate::error::BotError;
 
 /// Handler for Microsoft/Windows keyword roasts.
@@ -26,7 +27,7 @@ impl MessageHandler for MicrosoftHandler {
         contains_microsoft_keywords(&ctx.message.content)
     }
 
-    async fn handle(&self, ctx: &HandlerContext<'_>) -> Result<Option<String>, BotError> {
+    async fn handle(&self, ctx: &HandlerContext<'_>) -> Result<Option<HandlerReply>, BotError> {
         let msg = ctx.message;
         tracing::info!(
             "Microsoft/Windows detected in message from {}",
@@ -35,12 +36,14 @@ impl MessageHandler for MicrosoftHandler {
 
         let channel_ctx =
             context::fetch_channel_context(ctx.serenity_ctx, msg.channel_id, msg).await?;
+        let guidance = RoastGuidance::load(ctx.memory.as_ref()).await;
 
         let output = crate::agents::roast_microsoft(
             &ctx.llm_service,
             ctx.memory.as_ref(),
             &msg.author.name,
             &channel_ctx,
+            &guidance,
         )
         .await?;
 
@@ -50,6 +53,13 @@ impl MessageHandler for MicrosoftHandler {
 
         ctx.memory.increment_microsoft_count().await?;
 
-        Ok(Some(output.response))
+        let meta = super::build_feedback_meta(
+            "microsoft",
+            &ctx.llm_service,
+            &channel_ctx,
+            &guidance,
+            &output,
+        );
+        Ok(Some(HandlerReply::tracked(output.response, meta)))
     }
 }
