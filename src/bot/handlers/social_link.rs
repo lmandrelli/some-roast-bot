@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use poise::serenity_prelude::{CreateMessage, MessageFlags};
 
-use crate::bot::handler::{HandlerContext, MessageHandler};
+use crate::bot::handler::{HandlerContext, HandlerReply, MessageHandler};
 use crate::error::BotError;
 use crate::fixers;
 
@@ -24,7 +24,7 @@ impl MessageHandler for SocialLinkHandler {
         fixers::has_fixable_link(&ctx.message.content)
     }
 
-    async fn handle(&self, ctx: &HandlerContext<'_>) -> Result<Option<String>, BotError> {
+    async fn handle(&self, ctx: &HandlerContext<'_>) -> Result<Option<HandlerReply>, BotError> {
         let msg = ctx.message;
         let outcome = fixers::fix_links(&msg.content).await;
 
@@ -107,6 +107,6 @@ impl MessageHandler for SocialLinkHandler {
             return Err(e);
         }
 
-        Ok(Some(String::new())) // empty = already sent our own messages
+        Ok(Some(HandlerReply::plain(String::new()))) // empty = already sent our own messages
     }
 }

@@ -1,7 +1,8 @@
 use async_trait::async_trait;
 
+use crate::agents::feedback::RoastGuidance;
 use crate::bot::context;
-use crate::bot::handler::{HandlerContext, MessageHandler};
+use crate::bot::handler::{HandlerContext, HandlerReply, MessageHandler};
 use crate::error::BotError;
 
 /// Handler for "is this true?" / "is that true?" truth checks.
@@ -29,7 +30,7 @@ impl MessageHandler for TruthHandler {
         contains_truth_question(&ctx.message.content)
     }
 
-    async fn handle(&self, ctx: &HandlerContext<'_>) -> Result<Option<String>, BotError> {
+    async fn handle(&self, ctx: &HandlerContext<'_>) -> Result<Option<HandlerReply>, BotError> {
         let msg = ctx.message;
         tracing::info!(
             "Truth check triggered by {} in channel {}",
@@ -39,13 +40,16 @@ impl MessageHandler for TruthHandler {
 
         let channel_ctx =
             context::fetch_channel_context(ctx.serenity_ctx, msg.channel_id, msg).await?;
+        let guidance = RoastGuidance::load(ctx.memory.as_ref()).await;
 
-        let output = crate::agents::roast_truth(&ctx.llm_service, &channel_ctx).await?;
+        let output = crate::agents::roast_truth(&ctx.llm_service, &channel_ctx, &guidance).await?;
 
         ctx.memory
             .record_roast(&msg.author.id.to_string(), None, "truth")
             .await?;
 
-        Ok(Some(output.response))
+        let meta =
+            super::build_feedback_meta("truth", &ctx.llm_service, &channel_ctx, &guidance, &output);
+        Ok(Some(HandlerReply::tracked(output.response, meta)))
     }
 }

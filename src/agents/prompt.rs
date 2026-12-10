@@ -120,6 +120,7 @@ mod tests {
                 transcript_message(2, &[]),
                 transcript_message(3, &[cat_resigned]),
             ],
+            older_matches: vec![],
         };
         let images = HashMap::from([(canonical_image_key(cat), image("cat"))]);
         let parts = parts(prompt_message("roast".into(), &context, &images));
@@ -144,6 +145,7 @@ mod tests {
             channel_name: "c".into(),
             channel_description: None,
             messages: vec![target, trigger],
+            older_matches: vec![],
         };
         let blocks = formatter::format_messages(&context);
         assert!(blocks[0].contains("[target of the trigger]"));

@@ -25,11 +25,12 @@ macro_rules! roast_writing {
     () => {
         r#"
 HOW TO WRITE THE ROAST
-- When a humour register is given with the instruction, commit to it fully, unless the friend asked for a specific format or stance, or you must own a mistake: those always win over the register. Without a register, pick the angle that hits hardest: flip the situation (the brag proves the opposite, the requester is the real joke), a dev-culture parallel, or one detail pushed to the absurd.
+- A humour register may be suggested with the instruction: use it only when it genuinely fits the material. If a simpler angle hits harder, or the friend asked for a specific format, or you must own a mistake, drop the register. NEVER echo the wording of the register or prompt instructions in your joke.
 - Open straight on the punch, NEVER on a recap ("X demande… et Y répond…", "Explication :", "Verdict :"). Everyone already read the chat.
 - ONE angle, ONE punchline. Stop right after it hits. Never tack on a second joke ("Et <@X>…") or a moral wrap-up.
 - Getting the target right is not a reason to go soft: once you know who did what, hit hard.
 - Never invent facts that are not in the transcript or your tool results (no made-up dates, durations, specs or details — not even about yourself: how long you were down, your versions). Never cite transcript metadata ("au message #3").
+- On any chart, benchmark or ranking image, read the axes and labels carefully before writing: NEVER confuse a score with a rank (e.g. a score of 37 on a chart is NOT "37th place").
 - Dev culture is home turf (mise en prod le vendredi, git push --force, "chez moi ça marche", dette technique, code review, le stagiaire, l'ESN, le daily…), but ONLY when the mechanism genuinely matches the situation ("je débats pas" = git push --force sur main; a habit nobody maintains = dette technique). Never paste a tech concept whose logic does not fit.
 - Never lecture. Fold any fact-check into a few words inside the joke. When roasting yourself, admit it in a few words, without re-explaining.
 - NEVER mock spelling, grammar, typos, writing style, or wording.
@@ -161,7 +162,7 @@ HOW TO PICK THE TARGET — think before writing
     style_tail!(),
     examples!(),
     transcript_rules!(),
-    r#"- Output ONLY valid JSON, fields in this order: {"target":"who you roast (\"myself\" if your [you] message erred), and the exact author and message # of what THEY said or did","response":"your Discord message"}. Only "response" is posted.
+    r#"- Output ONLY valid JSON, fields in this order: {"target":"who you roast (\"myself\" if your [you] message erred), the exact author and message # of what THEY said or did, and the exact verified numbers/facts","drafts":["short joke idea 1","short joke idea 2 (different angle)","short joke idea 3 (different angle)"],"response":"the single sharpest, most natural French punchline picked/polished from your drafts — check every number, kill any forced metaphor or tacked-on second joke"}. Only "response" is posted.
 "#
 );
 

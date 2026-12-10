@@ -113,6 +113,7 @@ fn context(lines: Vec<Line>) -> ChannelContext {
         channel_name: "général".into(),
         channel_description: None,
         messages,
+        older_matches: vec![],
     }
 }
 
@@ -283,7 +284,12 @@ async fn eval() {
         ("target", &target),
     ] {
         for run in (1..=2).filter(|_| wanted(name)) {
-            let out = crate::agents::roast_channel(&llm, ctx).await;
+            let out = crate::agents::roast_channel(
+                &llm,
+                ctx,
+                &crate::agents::feedback::RoastGuidance::default(),
+            )
+            .await;
             print(
                 name,
                 run,
@@ -293,7 +299,12 @@ async fn eval() {
         }
     }
     for run in (1..=2).filter(|_| wanted("truth")) {
-        let out = crate::agents::roast_truth(&llm, &truth).await;
+        let out = crate::agents::roast_truth(
+            &llm,
+            &truth,
+            &crate::agents::feedback::RoastGuidance::default(),
+        )
+        .await;
         print(
             "truth",
             run,
@@ -387,6 +398,7 @@ async fn replay() {
                 )
             })
             .collect(),
+        older_matches: vec![],
     };
     let mut shown = context.clone();
     crate::agents::links::add_link_previews(&mut shown).await;
@@ -398,7 +410,12 @@ async fn replay() {
         println!("INDICE : {hint}");
     }
     for run in 1..=2 {
-        let out = crate::agents::roast_channel(&llm, &context).await;
+        let out = crate::agents::roast_channel(
+            &llm,
+            &context,
+            &crate::agents::feedback::RoastGuidance::default(),
+        )
+        .await;
         println!(
             "\n=== replay #{run}\n{}",
             out.map(|o| o.response)

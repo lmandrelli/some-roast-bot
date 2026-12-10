@@ -1,11 +1,13 @@
 mod ask;
+pub mod coach;
+pub mod feedback;
 mod images;
 mod intent;
 mod links;
 mod preambles;
 mod prompt;
 mod research;
-mod roast;
+pub mod roast;
 
 pub mod llm;
 

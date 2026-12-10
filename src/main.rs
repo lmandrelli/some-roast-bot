@@ -7,6 +7,7 @@ pub mod fixers;
 pub mod models;
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use dotenvy::dotenv;
 use poise::serenity_prelude as serenity;
@@ -46,6 +47,8 @@ async fn main() -> Result<(), BotError> {
                 bot::commands::ask(),
                 bot::commands::config(),
                 bot::commands::fix(),
+                bot::commands::lore(),
+                bot::commands::prompt(),
                 bot::commands::research(),
                 bot::commands::stats(),
             ],
@@ -82,6 +85,8 @@ async fn main() -> Result<(), BotError> {
                     llm_service,
                     pipeline,
                     config_channel: serenity::ChannelId::new(config::config_channel_id()),
+                    coach_auto_threshold: config.coach_auto_threshold,
+                    coach_running: Arc::new(AtomicBool::new(false)),
                 })
             })
         })

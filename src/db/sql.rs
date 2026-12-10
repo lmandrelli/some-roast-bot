@@ -6,8 +6,15 @@ use sqlx::AnyPool;
 use sqlx::any::AnyPoolOptions;
 use sqlx::migrate::Migrator;
 
-use crate::db::{ChannelDescription, MemoryRepository};
+use crate::db::{
+    ChannelDescription, LoreEntry, MemoryRepository, PromptLesson, RatedRoast, RegisterScore,
+    RoastRecord,
+};
 use crate::error::DbError;
+
+/// Cap stored follow-up reactions per roast so one chatty thread never bloats DB rows.
+const MAX_FOLLOWUP_CHARS: usize = 600;
+const MAX_FOLLOWUP_LINES: usize = 4;
 
 static SQLITE_MIGRATOR: Migrator = sqlx::migrate!("./migrations/sqlite");
 static POSTGRES_MIGRATOR: Migrator = sqlx::migrate!("./migrations/postgres");
@@ -224,6 +231,392 @@ impl MemoryRepository for SqlMemoryRepository {
         .fetch_all(&self.pool)
         .await?)
     }
+
+    async fn record_roast_history(&self, record: &RoastRecord) -> Result<(), DbError> {
+        sqlx::query(
+            "INSERT INTO roast_history (
+                 bot_message_id, channel_id, trigger_message_id, triggerer_id,
+                 agent_type, register, model_name, prompt_version,
+                 transcript, trigger_text, target_analysis, response, created_at
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+             ON CONFLICT (bot_message_id) DO NOTHING",
+        )
+        .bind(&record.bot_message_id)
+        .bind(&record.channel_id)
+        .bind(&record.trigger_message_id)
+        .bind(&record.triggerer_id)
+        .bind(&record.agent_type)
+        .bind(&record.register)
+        .bind(&record.model_name)
+        .bind(record.prompt_version)
+        .bind(&record.transcript)
+        .bind(&record.trigger_text)
+        .bind(&record.target_analysis)
+        .bind(&record.response)
+        .bind(Utc::now().to_rfc3339())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn has_roast_history(&self, bot_message_id: &str) -> Result<bool, DbError> {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT CAST(COUNT(*) AS BIGINT) FROM roast_history WHERE bot_message_id = $1",
+        )
+        .bind(bot_message_id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(count > 0)
+    }
+
+    async fn latest_roast_in_channel(
+        &self,
+        channel_id: &str,
+        since_rfc3339: &str,
+    ) -> Result<Option<String>, DbError> {
+        Ok(sqlx::query_scalar(
+            "SELECT bot_message_id
+             FROM roast_history
+             WHERE channel_id = $1 AND created_at >= $2
+             ORDER BY created_at DESC
+             LIMIT 1",
+        )
+        .bind(channel_id)
+        .bind(since_rfc3339)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    async fn append_roast_followup(&self, bot_message_id: &str, line: &str) -> Result<(), DbError> {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+        let existing: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT followup_context FROM roast_history WHERE bot_message_id = $1",
+        )
+        .bind(bot_message_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(existing) = existing else {
+            return Ok(());
+        };
+        let current = existing.unwrap_or_default();
+        if current.lines().count() >= MAX_FOLLOWUP_LINES
+            || current.chars().count() >= MAX_FOLLOWUP_CHARS
+        {
+            return Ok(());
+        }
+        let mut updated = if current.is_empty() {
+            trimmed.to_string()
+        } else {
+            format!("{current}\n{trimmed}")
+        };
+        if updated.chars().count() > MAX_FOLLOWUP_CHARS {
+            updated = updated.chars().take(MAX_FOLLOWUP_CHARS).collect();
+        }
+        sqlx::query("UPDATE roast_history SET followup_context = $1 WHERE bot_message_id = $2")
+            .bind(&updated)
+            .bind(bot_message_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    async fn upsert_feedback(
+        &self,
+        bot_message_id: &str,
+        user_id: &str,
+        emoji: &str,
+        score: i64,
+    ) -> Result<(), DbError> {
+        sqlx::query(
+            "INSERT INTO roast_feedback (bot_message_id, user_id, emoji, score, updated_at)
+             VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (bot_message_id, user_id, emoji) DO UPDATE SET
+                 score = excluded.score,
+                 updated_at = excluded.updated_at",
+        )
+        .bind(bot_message_id)
+        .bind(user_id)
+        .bind(emoji)
+        .bind(score)
+        .bind(Utc::now().to_rfc3339())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn remove_feedback(
+        &self,
+        bot_message_id: &str,
+        user_id: &str,
+        emoji: &str,
+    ) -> Result<(), DbError> {
+        sqlx::query(
+            "DELETE FROM roast_feedback
+             WHERE bot_message_id = $1 AND user_id = $2 AND emoji = $3",
+        )
+        .bind(bot_message_id)
+        .bind(user_id)
+        .bind(emoji)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn get_register_scores(&self) -> Result<Vec<RegisterScore>, DbError> {
+        Ok(sqlx::query_as(
+            "SELECT
+                 h.register,
+                 CAST(COALESCE(SUM(f.net_score), 0) AS BIGINT) AS total_score,
+                 CAST(COUNT(f.bot_message_id) AS BIGINT) AS rated_count,
+                 CAST(COALESCE(SUM(CASE WHEN f.net_score > 0 THEN 1 ELSE 0 END), 0) AS BIGINT) AS positive_count,
+                 CAST(COALESCE(SUM(CASE WHEN f.net_score < 0 THEN 1 ELSE 0 END), 0) AS BIGINT) AS negative_count
+             FROM roast_history h
+             INNER JOIN (
+                 SELECT bot_message_id, CAST(SUM(score) AS BIGINT) AS net_score
+                 FROM roast_feedback
+                 GROUP BY bot_message_id
+             ) f ON f.bot_message_id = h.bot_message_id
+             WHERE h.register IS NOT NULL
+             GROUP BY h.register
+             ORDER BY total_score DESC, h.register ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    async fn get_top_roasts(&self, limit: usize) -> Result<Vec<RatedRoast>, DbError> {
+        Ok(sqlx::query_as(
+            "SELECT
+                 h.bot_message_id, h.channel_id, h.agent_type, h.register, h.model_name,
+                 h.prompt_version, h.transcript, h.trigger_text, h.target_analysis,
+                 h.response, h.followup_context, h.created_at,
+                 f.net_score, f.upvotes, f.downvotes
+             FROM roast_history h
+             INNER JOIN (
+                 SELECT
+                     bot_message_id,
+                     CAST(SUM(score) AS BIGINT) AS net_score,
+                     CAST(SUM(CASE WHEN score > 0 THEN 1 ELSE 0 END) AS BIGINT) AS upvotes,
+                     CAST(SUM(CASE WHEN score < 0 THEN 1 ELSE 0 END) AS BIGINT) AS downvotes
+                 FROM roast_feedback
+                 GROUP BY bot_message_id
+             ) f ON f.bot_message_id = h.bot_message_id
+             WHERE f.net_score > 0
+             ORDER BY f.net_score DESC, h.created_at DESC
+             LIMIT $1",
+        )
+        .bind(limit as i64)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    async fn get_worst_roasts(&self, limit: usize) -> Result<Vec<RatedRoast>, DbError> {
+        Ok(sqlx::query_as(
+            "SELECT
+                 h.bot_message_id, h.channel_id, h.agent_type, h.register, h.model_name,
+                 h.prompt_version, h.transcript, h.trigger_text, h.target_analysis,
+                 h.response, h.followup_context, h.created_at,
+                 f.net_score, f.upvotes, f.downvotes
+             FROM roast_history h
+             INNER JOIN (
+                 SELECT
+                     bot_message_id,
+                     CAST(SUM(score) AS BIGINT) AS net_score,
+                     CAST(SUM(CASE WHEN score > 0 THEN 1 ELSE 0 END) AS BIGINT) AS upvotes,
+                     CAST(SUM(CASE WHEN score < 0 THEN 1 ELSE 0 END) AS BIGINT) AS downvotes
+                 FROM roast_feedback
+                 GROUP BY bot_message_id
+             ) f ON f.bot_message_id = h.bot_message_id
+             WHERE f.net_score < 0
+             ORDER BY f.net_score ASC, h.created_at DESC
+             LIMIT $1",
+        )
+        .bind(limit as i64)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    async fn get_recent_rated_roasts(&self, limit: usize) -> Result<Vec<RatedRoast>, DbError> {
+        Ok(sqlx::query_as(
+            "SELECT
+                 h.bot_message_id, h.channel_id, h.agent_type, h.register, h.model_name,
+                 h.prompt_version, h.transcript, h.trigger_text, h.target_analysis,
+                 h.response, h.followup_context, h.created_at,
+                 f.net_score, f.upvotes, f.downvotes
+             FROM roast_history h
+             INNER JOIN (
+                 SELECT
+                     bot_message_id,
+                     CAST(SUM(score) AS BIGINT) AS net_score,
+                     CAST(SUM(CASE WHEN score > 0 THEN 1 ELSE 0 END) AS BIGINT) AS upvotes,
+                     CAST(SUM(CASE WHEN score < 0 THEN 1 ELSE 0 END) AS BIGINT) AS downvotes,
+                     MAX(updated_at) AS last_feedback_at
+                 FROM roast_feedback
+                 GROUP BY bot_message_id
+             ) f ON f.bot_message_id = h.bot_message_id
+             ORDER BY f.last_feedback_at DESC, h.created_at DESC
+             LIMIT $1",
+        )
+        .bind(limit as i64)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    async fn count_rated_roasts_since(&self, since_rfc3339: Option<&str>) -> Result<i64, DbError> {
+        let count: i64 = match since_rfc3339 {
+            Some(since) => {
+                sqlx::query_scalar(
+                    "SELECT CAST(COUNT(DISTINCT f.bot_message_id) AS BIGINT)
+                     FROM roast_feedback f
+                     INNER JOIN roast_history h ON h.bot_message_id = f.bot_message_id
+                     WHERE f.updated_at > $1",
+                )
+                .bind(since)
+                .fetch_one(&self.pool)
+                .await?
+            }
+            None => {
+                sqlx::query_scalar(
+                    "SELECT CAST(COUNT(DISTINCT f.bot_message_id) AS BIGINT)
+                     FROM roast_feedback f
+                     INNER JOIN roast_history h ON h.bot_message_id = f.bot_message_id",
+                )
+                .fetch_one(&self.pool)
+                .await?
+            }
+        };
+        Ok(count)
+    }
+
+    async fn get_active_prompt_lessons(&self) -> Result<Option<PromptLesson>, DbError> {
+        Ok(sqlx::query_as(
+            "SELECT version, content, summary, source_count, created_at, created_by, active
+             FROM prompt_lessons
+             WHERE active = 1
+             ORDER BY version DESC
+             LIMIT 1",
+        )
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    async fn save_prompt_lessons(
+        &self,
+        content: &str,
+        summary: &str,
+        source_count: i64,
+        created_by: &str,
+    ) -> Result<PromptLesson, DbError> {
+        let next_version: i64 = sqlx::query_scalar(
+            "SELECT CAST(COALESCE(MAX(version), 0) + 1 AS BIGINT) FROM prompt_lessons",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        let now = Utc::now().to_rfc3339();
+        sqlx::query("UPDATE prompt_lessons SET active = 0 WHERE active = 1")
+            .execute(&self.pool)
+            .await?;
+        sqlx::query(
+            "INSERT INTO prompt_lessons (version, content, summary, source_count, created_at, created_by, active)
+             VALUES ($1, $2, $3, $4, $5, $6, 1)",
+        )
+        .bind(next_version)
+        .bind(content)
+        .bind(summary)
+        .bind(source_count)
+        .bind(&now)
+        .bind(created_by)
+        .execute(&self.pool)
+        .await?;
+        Ok(PromptLesson {
+            version: next_version,
+            content: content.to_string(),
+            summary: summary.to_string(),
+            source_count,
+            created_at: now,
+            created_by: created_by.to_string(),
+            active: 1,
+        })
+    }
+
+    async fn list_prompt_lessons(&self, limit: usize) -> Result<Vec<PromptLesson>, DbError> {
+        Ok(sqlx::query_as(
+            "SELECT version, content, summary, source_count, created_at, created_by, active
+             FROM prompt_lessons
+             ORDER BY version DESC
+             LIMIT $1",
+        )
+        .bind(limit as i64)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    async fn activate_prompt_version(&self, version: i64) -> Result<bool, DbError> {
+        let exists: i64 = sqlx::query_scalar(
+            "SELECT CAST(COUNT(*) AS BIGINT) FROM prompt_lessons WHERE version = $1",
+        )
+        .bind(version)
+        .fetch_one(&self.pool)
+        .await?;
+        if exists == 0 {
+            return Ok(false);
+        }
+        sqlx::query("UPDATE prompt_lessons SET active = 0 WHERE active = 1")
+            .execute(&self.pool)
+            .await?;
+        sqlx::query("UPDATE prompt_lessons SET active = 1 WHERE version = $1")
+            .bind(version)
+            .execute(&self.pool)
+            .await?;
+        Ok(true)
+    }
+
+    async fn disable_prompt_lessons(&self) -> Result<(), DbError> {
+        sqlx::query("UPDATE prompt_lessons SET active = 0 WHERE active = 1")
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    async fn list_lore(&self) -> Result<Vec<LoreEntry>, DbError> {
+        Ok(sqlx::query_as(
+            "SELECT topic, note, updated_at, updated_by
+             FROM server_lore
+             ORDER BY topic ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    async fn set_lore(&self, topic: &str, note: &str, updated_by: &str) -> Result<(), DbError> {
+        sqlx::query(
+            "INSERT INTO server_lore (topic, note, updated_at, updated_by)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (topic) DO UPDATE SET
+                 note = excluded.note,
+                 updated_at = excluded.updated_at,
+                 updated_by = excluded.updated_by",
+        )
+        .bind(topic)
+        .bind(note)
+        .bind(Utc::now().to_rfc3339())
+        .bind(updated_by)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn delete_lore(&self, topic: &str) -> Result<bool, DbError> {
+        let result = sqlx::query("DELETE FROM server_lore WHERE topic = $1")
+            .bind(topic)
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected() > 0)
+    }
 }
 
 #[cfg(test)]
@@ -327,6 +720,169 @@ mod tests {
             repository.get_channel_description(&channel).await.unwrap(),
             None
         );
+
+        // Roast history, feedback, register scores, prompt lessons, and lore.
+        let msg_good = unique("msg-good");
+        let msg_bad = unique("msg-bad");
+        let ch = unique("chan");
+        let before = (Utc::now() - chrono::Duration::seconds(5)).to_rfc3339();
+        repository
+            .record_roast_history(&RoastRecord {
+                bot_message_id: msg_good.clone(),
+                channel_id: ch.clone(),
+                trigger_message_id: unique("trig"),
+                triggerer_id: "u1".into(),
+                agent_type: "channel".into(),
+                register: Some("deadpan".into()),
+                model_name: "test-model".into(),
+                prompt_version: 0,
+                transcript: "ctx good".into(),
+                trigger_text: "roast alice".into(),
+                target_analysis: Some("alice".into()),
+                response: "banger".into(),
+            })
+            .await
+            .unwrap();
+        repository
+            .record_roast_history(&RoastRecord {
+                bot_message_id: msg_bad.clone(),
+                channel_id: ch.clone(),
+                trigger_message_id: unique("trig"),
+                triggerer_id: "u2".into(),
+                agent_type: "channel".into(),
+                register: Some("absurd".into()),
+                model_name: "test-model".into(),
+                prompt_version: 0,
+                transcript: "ctx bad".into(),
+                trigger_text: "roast bob".into(),
+                target_analysis: Some("bob".into()),
+                response: "flop".into(),
+            })
+            .await
+            .unwrap();
+
+        assert!(repository.has_roast_history(&msg_good).await.unwrap());
+        assert!(!repository.has_roast_history("missing-id").await.unwrap());
+        assert_eq!(
+            repository
+                .latest_roast_in_channel(&ch, &before)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(msg_bad.as_str())
+        );
+
+        repository
+            .append_roast_followup(&msg_bad, "u1: pas drôle")
+            .await
+            .unwrap();
+        repository
+            .upsert_feedback(&msg_good, "u1", "👍", 1)
+            .await
+            .unwrap();
+        repository
+            .upsert_feedback(&msg_good, "u2", "😂", 2)
+            .await
+            .unwrap();
+        repository
+            .upsert_feedback(&msg_bad, "u1", "👎", -1)
+            .await
+            .unwrap();
+
+        let top = repository.get_top_roasts(5).await.unwrap();
+        let good_row = top.iter().find(|r| r.bot_message_id == msg_good).unwrap();
+        assert_eq!(good_row.net_score, 3);
+        assert_eq!(good_row.upvotes, 2);
+
+        let worst = repository.get_worst_roasts(5).await.unwrap();
+        let bad_row = worst.iter().find(|r| r.bot_message_id == msg_bad).unwrap();
+        assert_eq!(bad_row.net_score, -1);
+        assert_eq!(bad_row.followup_context.as_deref(), Some("u1: pas drôle"));
+
+        let reg_scores = repository.get_register_scores().await.unwrap();
+        assert!(
+            reg_scores
+                .iter()
+                .any(|s| s.register == "deadpan" && s.total_score >= 3)
+        );
+        assert!(
+            reg_scores
+                .iter()
+                .any(|s| s.register == "absurd" && s.total_score <= -1)
+        );
+
+        assert!(repository.count_rated_roasts_since(None).await.unwrap() >= 2);
+        repository
+            .remove_feedback(&msg_bad, "u1", "👎")
+            .await
+            .unwrap();
+        assert!(
+            !repository
+                .get_worst_roasts(5)
+                .await
+                .unwrap()
+                .iter()
+                .any(|r| r.bot_message_id == msg_bad)
+        );
+
+        let v1 = repository
+            .save_prompt_lessons("- sois bref", "v1", 2, "coach")
+            .await
+            .unwrap();
+        let v2 = repository
+            .save_prompt_lessons("- sois bref\n- évite Casio", "v2", 4, "coach")
+            .await
+            .unwrap();
+        assert_eq!(v2.version, v1.version + 1);
+        assert_eq!(
+            repository
+                .get_active_prompt_lessons()
+                .await
+                .unwrap()
+                .unwrap()
+                .version,
+            v2.version
+        );
+        assert!(
+            repository
+                .activate_prompt_version(v1.version)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            repository
+                .get_active_prompt_lessons()
+                .await
+                .unwrap()
+                .unwrap()
+                .version,
+            v1.version
+        );
+        assert!(!repository.activate_prompt_version(999_999).await.unwrap());
+        repository.disable_prompt_lessons().await.unwrap();
+        assert!(
+            repository
+                .get_active_prompt_lessons()
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        let topic = unique("lore-topic");
+        repository
+            .set_lore(&topic, "fan de DeepSeek", "u1")
+            .await
+            .unwrap();
+        assert!(
+            repository
+                .list_lore()
+                .await
+                .unwrap()
+                .iter()
+                .any(|l| l.topic == topic && l.note == "fan de DeepSeek")
+        );
+        assert!(repository.delete_lore(&topic).await.unwrap());
+        assert!(!repository.delete_lore(&topic).await.unwrap());
     }
 
     const GENERAL: &str = "1405856652166565939";

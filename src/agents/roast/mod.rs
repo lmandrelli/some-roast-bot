@@ -1,7 +1,7 @@
 mod channel;
 mod microsoft;
 mod parse;
-mod register;
+pub mod register;
 mod truth;
 pub use channel::roast_channel;
 pub use microsoft::roast_microsoft;

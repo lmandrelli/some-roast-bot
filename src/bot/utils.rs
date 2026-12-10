@@ -103,9 +103,10 @@ pub async fn send_roast(
     channel_id: serenity::ChannelId,
     text: &str,
     allowed_users: &[serenity::UserId],
-) -> Result<(), crate::error::BotError> {
+) -> Result<Vec<serenity::Message>, crate::error::BotError> {
+    let mut sent = Vec::new();
     for chunk in split_message(text) {
-        channel_id
+        let message = channel_id
             .send_message(
                 &ctx.http,
                 serenity::CreateMessage::new()
@@ -113,8 +114,29 @@ pub async fn send_roast(
                     .allowed_mentions(allowed_mentions(allowed_users)),
             )
             .await?;
+        sent.push(message);
     }
-    Ok(())
+    Ok(sent)
+}
+
+/// Add 👍 and 👎 feedback reactions to a sent bot roast message (best-effort).
+pub async fn add_feedback_reactions(ctx: &serenity::Context, message: &serenity::Message) {
+    for emoji in ['👍', '👎'] {
+        if let Err(e) = message
+            .react(
+                &ctx.http,
+                serenity::ReactionType::Unicode(emoji.to_string()),
+            )
+            .await
+        {
+            tracing::warn!(
+                msg_id = %message.id,
+                %emoji,
+                error = %e,
+                "failed to add feedback reaction"
+            );
+        }
+    }
 }
 
 #[cfg(test)]

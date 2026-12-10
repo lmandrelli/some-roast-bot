@@ -81,6 +81,8 @@ mod tests {
             openai_api_key: String::new(),
             openai_base_url: String::new(),
             model_name: "model".into(),
+            coach_model_name: None,
+            coach_auto_threshold: 5,
             model_providers: vec![],
             reasoning_effort: None,
             status_message: String::new(),
